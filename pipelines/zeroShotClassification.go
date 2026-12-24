@@ -74,9 +74,9 @@ func createSequencePairs(sequences []string, labels []string, hypothesisTemplate
 	if len(labels) == 0 || len(sequences) == 0 {
 		return nil, nil, errors.New("you must include at least one label and at least one sequence")
 	}
-	// Check if hypothesisTemplate can be formatted with labels
-	if fmt.Sprintf(hypothesisTemplate, labels[0]) == hypothesisTemplate {
-		return nil, nil, fmt.Errorf(`the provided hypothesis_template "%s" was not able to be formatted with the target labels. Make sure the passed template includes formatting syntax such as {{}} where the label should go`, hypothesisTemplate)
+	// Without a placeholder every label gets the same hypothesis, and so the same score.
+	if !strings.Contains(hypothesisTemplate, "{}") {
+		return nil, nil, fmt.Errorf("the hypothesis template %q must contain {} where the label should go", hypothesisTemplate)
 	}
 	// Create sequence_pairs
 	var sequencePairs [][][]string
@@ -95,15 +95,17 @@ func createSequencePairs(sequences []string, labels []string, hypothesisTemplate
 func NewZeroShotClassificationPipeline(sessionContext context.Context, config backends.PipelineConfig[*ZeroShotClassificationPipeline], model *backends.Model) (*ZeroShotClassificationPipeline, error) {
 	defaultPipeline := backends.NewBasePipeline(sessionContext, config, model)
 	var err error
-	pipeline := &ZeroShotClassificationPipeline{BasePipeline: defaultPipeline}
+	pipeline := &ZeroShotClassificationPipeline{
+		BasePipeline:       defaultPipeline,
+		HypothesisTemplate: "This example is {}.",
+		EntailmentID:       -1,
+	}
 	for _, o := range config.Options {
 		err = o(pipeline)
 		if err != nil {
 			return nil, err
 		}
 	}
-	pipeline.EntailmentID = -1 // Default value
-	pipeline.HypothesisTemplate = "This example is {}."
 	if len(pipeline.Labels) == 0 {
 		return nil, fmt.Errorf("no labels provided, please provide labels using the WithLabels() option")
 	}
