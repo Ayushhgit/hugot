@@ -90,6 +90,12 @@ func (t *Tokenizer) SpecialTokens() (prefix, suffix []int) {
 	return slices.Clone(t.GoTokenizer.prefix), slices.Clone(t.GoTokenizer.suffix)
 }
 
+// ContinuingSubwordPrefix returns the marker on tokens that continue a word, such as "##" for BERT.
+// It is empty for tokenizers that have none, such as SentencePiece and byte-level BPE.
+func (t *Tokenizer) ContinuingSubwordPrefix() string {
+	return t.GoTokenizer.subwordPrefix
+}
+
 func AllInputTokens(pipeline *BasePipeline) error {
 	return allInputTokensGo(pipeline)
 }

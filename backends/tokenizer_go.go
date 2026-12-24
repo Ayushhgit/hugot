@@ -1,11 +1,13 @@
 package backends
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/gomlx/go-huggingface/tokenizers/api"
 	"github.com/gomlx/go-huggingface/tokenizers/hftokenizer"
+	"github.com/knights-analytics/hugot/backends/modelconfig"
 	"github.com/knights-analytics/hugot/util/safeconv"
 )
 
@@ -15,6 +17,7 @@ type GoTokenizer struct {
 	AttentionMask bool
 	prefix        []int
 	suffix        []int
+	subwordPrefix string
 }
 
 func loadGoTokenizer(tokenizerBytes []byte, model *Model) error {
@@ -33,7 +36,12 @@ func loadGoTokenizer(tokenizerBytes []byte, model *Model) error {
 		return optErr
 	}
 
-	goTK := &GoTokenizer{Tokenizer: tk, TypeIDs: typeIDs, AttentionMask: attentionMask}
+	var tokenizerConfig modelconfig.TokenizerJSONConfig
+	if err := json.Unmarshal(tokenizerBytes, &tokenizerConfig); err != nil {
+		return err
+	}
+
+	goTK := &GoTokenizer{Tokenizer: tk, TypeIDs: typeIDs, AttentionMask: attentionMask, subwordPrefix: tokenizerConfig.Model.ContinuingSubwordPrefix}
 	goTK.loadWordEncoding()
 	model.Tokenizer = &Tokenizer{
 		GoTokenizer:      goTK,

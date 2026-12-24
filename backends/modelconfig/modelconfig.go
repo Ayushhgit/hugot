@@ -45,6 +45,9 @@ type TokenizerConfig struct {
 }
 
 type TokenizerJSONConfig struct {
+	Model struct {
+		ContinuingSubwordPrefix string `json:"continuing_subword_prefix"`
+	} `json:"model"`
 	PostProcessor struct {
 		SpecialTokens map[string]json.RawMessage `json:"special_tokens"`
 	} `json:"post_processor"`

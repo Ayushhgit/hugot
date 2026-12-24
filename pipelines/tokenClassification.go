@@ -378,9 +378,6 @@ func (p *TokenClassificationPipeline) gatherPreEntities(input backends.Tokenized
 		if err != nil {
 			return nil, fmt.Errorf("token %d (%q) has invalid source offset [%d,%d): %w", j, word, startOffset, endOffset, err)
 		}
-		wordRef := sentence[startInd:endInd]
-		isSubword := len(word) != len(wordRef) || word == p.UnknownToken
-		// In split-words mode, grouping will use offsets between tokens rather than IsSubword.
 		preEntities = append(preEntities, Entity{
 			Word:      word,
 			TokenIDs:  []uint32{tokenID},
@@ -388,10 +385,29 @@ func (p *TokenClassificationPipeline) gatherPreEntities(input backends.Tokenized
 			Start:     uint(startInd),
 			End:       uint(endInd),
 			Index:     j,
-			IsSubword: isSubword,
+			IsSubword: p.isSubword(sentence, word, startInd),
 		})
 	}
 	return preEntities, nil
+}
+
+// isSubword reports whether a token continues the word before it, with the same rules as the Hugging Face pipeline.
+func (p *TokenClassificationPipeline) isSubword(sentence, word string, start int) bool {
+	// Depending on the tokenizer, the space before a word is either left out of the span or is its first byte.
+	afterSpace := start == 0 || strings.Contains(sentence[start-1:min(start+1, len(sentence))], " ")
+	if p.SplitWords {
+		// The words were joined with single spaces.
+		// TODO: eventually we should export word IDs from the tokenizer to avoid this heuristic.
+		return !afterSpace
+	}
+	if word == p.UnknownToken {
+		return false
+	}
+	if prefix := p.Model.Tokenizer.ContinuingSubwordPrefix(); prefix != "" {
+		return strings.HasPrefix(word, prefix)
+	}
+	// SentencePiece and byte-level BPE tokens do not mark continuations, so fall back to the spaces in the text.
+	return !afterSpace
 }
 
 // utf8SafeByteSpan validates a tokenizer's byte offsets and expands offsets
@@ -498,19 +514,7 @@ func (p *TokenClassificationPipeline) aggregateWords(entities []Entity) ([]Entit
 			wordGroup = []Entity{entity}
 			continue
 		}
-		// Default behavior: group by IsSubword boundaries
-		groupBreak := !entity.IsSubword
-		if p.SplitWords {
-			// In split-words mode, we group by contiguous tokens of the same word boundary since we pretokenized.
-			// Since preEntities don’t carry word IDs directly, simulate grouping by contiguous offsets:
-			// break group if there is a gap between previous End and current Start (space) or heuristic non-subword.
-			// TODO: eventually we should export word IDs from the tokenizer to avoid this heuristic but the rust tokenizer bindings don't expose this yet
-			// and we also use other tokenizers in go backend.
-			prev := wordGroup[len(wordGroup)-1]
-			// if there is a gap in offsets consider it a new word
-			groupBreak = entity.Start > prev.End
-		}
-		if groupBreak {
+		if !entity.IsSubword {
 			aggregated, err := p.aggregateWord(wordGroup)
 			if err != nil {
 				return nil, err
