@@ -2,6 +2,7 @@ package backends
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gomlx/go-huggingface/tokenizers/api"
@@ -37,7 +38,7 @@ func loadGoTokenizer(tokenizerBytes []byte, model *Model) error {
 	goTK.loadWordEncoding()
 	model.Tokenizer = &Tokenizer{
 		GoTokenizer:      goTK,
-		MaxAllowedTokens: model.MaxPositionEmbeddings,
+		MaxAllowedTokens: model.MaxInputTokens,
 		close: func() error {
 			return nil
 		},
@@ -76,85 +77,120 @@ func getGoTokenizerOptions(model *Model) (api.EncodeOptions, bool, bool, error) 
 		}
 	}
 	encodeOptions.AddSpecialTokens = true
-	encodeOptions.MaxLen = model.MaxPositionEmbeddings
+	encodeOptions.MaxLen = model.MaxInputTokens
 	return encodeOptions, typeIDs, attentionMask, nil
 }
 
 func tokenizeInputsGo(batch *PipelineBatch, tk *Tokenizer, inputs []string) {
 	outputs := make([]TokenizedInput, len(inputs))
-	maxSequence := 0
-	goTK := tk.GoTokenizer.Tokenizer
 	for i, input := range inputs {
-		output := goTK.EncodeWithAnnotations(input)
-		if maxLen := tk.MaxAllowedTokens; maxLen > 0 && len(output.IDs) > maxLen {
-			output.IDs = output.IDs[:maxLen]
-			if len(output.Spans) > maxLen {
-				output.Spans = output.Spans[:maxLen]
-			}
-			if len(output.SpecialTokensMask) > maxLen {
-				output.SpecialTokensMask = output.SpecialTokensMask[:maxLen]
-			}
+		encoding := tk.GoTokenizer.Tokenizer.EncodeWithAnnotations(input)
+		if excess := excessTokens(tk, encoding); excess > 0 {
+			end := len(encoding.IDs) - len(tk.GoTokenizer.suffix)
+			cutTokens(&encoding, max(0, end-excess), end)
 		}
-
-		numTokens := len(output.IDs)
-		var typeIDs []int
-		if tk.GoTokenizer.TypeIDs {
-			typeIDs = make([]int, numTokens) // defaults to 0
-		}
-		var attentionMask []int
-		if tk.GoTokenizer.AttentionMask {
-			attentionMask = make([]int, numTokens)
-			for j := range numTokens {
-				attentionMask[j] = 1
-			}
-		}
-
-		maxAttentionIndex := 0
-		if tk.GoTokenizer.AttentionMask {
-			maxAttentionIndex = numTokens - 1
-		}
-
-		ti := TokenizedInput{
-			Raw:               input,
-			Tokens:            getGoTokens(output.IDs, tk),
-			TokenIDs:          safeconv.IntSliceToUint32Slice(output.IDs),
-			TypeIDs:           safeconv.IntSliceToUint32Slice(typeIDs),
-			AttentionMask:     safeconv.IntSliceToUint32Slice(attentionMask),
-			MaxAttentionIndex: maxAttentionIndex,
-			SpecialTokensMask: safeconv.IntSliceToUint32Slice(output.SpecialTokensMask),
-			Offsets:           convertGoOffsets(output.Spans), // we need the offsets here for postprocessing later
-		}
-		outputs[i] = ti
-		if maxAttentionIndex > maxSequence {
-			maxSequence = maxAttentionIndex
-		}
+		outputs[i] = newTokenizedInputGo(tk, input, encoding)
 	}
-	batch.Input = outputs
-	batch.MaxSequenceLength = maxSequence + 1
+	setTokenizedInputs(batch, outputs)
 }
 
 func tokenizeInputPairsGo(batch *PipelineBatch, tk *Tokenizer, inputs [][2]string, sepToken string) {
 	outputs := make([]TokenizedInput, len(inputs))
-	maxSequence := 0
-
-	for i, inputPair := range inputs {
-		concatenatedString := inputPair[0] + sepToken + inputPair[1]
-		if sepToken == "</s>" {
-			concatenatedString = inputPair[0] + sepToken + sepToken + inputPair[1]
-		}
-		tokenizeInputsGo(batch, tk, []string{concatenatedString})
-		outputs[i] = batch.Input[0]
-		if outputs[i].MaxAttentionIndex > maxSequence {
-			maxSequence = outputs[i].MaxAttentionIndex
-		}
+	separator := sepToken
+	if sepToken == "</s>" {
+		separator = sepToken + sepToken
 	}
-
-	batch.Input = outputs
-	batch.MaxSequenceLength = maxSequence + 1
+	for i, inputPair := range inputs {
+		text := inputPair[0] + separator + inputPair[1]
+		encoding := tk.GoTokenizer.Tokenizer.EncodeWithAnnotations(text)
+		if excess := excessTokens(tk, encoding); excess > 0 {
+			// The separator splits the text before tokenization, so the first text has the same tokens on its own.
+			firstStart := len(tk.GoTokenizer.prefix)
+			firstEnd := firstStart + len(encodeWordGo(tk, inputPair[0]))
+			secondStart := firstStart + len(encodeWordGo(tk, inputPair[0]+separator))
+			secondEnd := len(encoding.IDs) - len(tk.GoTokenizer.suffix)
+			first, second := firstEnd-firstStart, secondEnd-secondStart
+			keepFirst, keepSecond := longestFirst(first, second, max(0, first+second-excess))
+			cutTokens(&encoding, secondStart+keepSecond, secondEnd)
+			cutTokens(&encoding, firstStart+keepFirst, firstEnd)
+		}
+		outputs[i] = newTokenizedInputGo(tk, text, encoding)
+	}
+	setTokenizedInputs(batch, outputs)
 
 	if tk.GoTokenizer.TypeIDs && sepToken == "[SEP]" {
 		patchBertSequenceTokenTypeIDs(batch, sepToken)
 	}
+}
+
+// excessTokens returns how many tokens an encoding has over the model's limit.
+func excessTokens(tk *Tokenizer, encoding api.AnnotatedEncoding) int {
+	if tk.MaxAllowedTokens <= 0 {
+		return 0
+	}
+	return max(0, len(encoding.IDs)-tk.MaxAllowedTokens)
+}
+
+// cutTokens removes the tokens in [start, end) from an encoding.
+func cutTokens(encoding *api.AnnotatedEncoding, start, end int) {
+	encoding.IDs = slices.Delete(encoding.IDs, start, end)
+	if len(encoding.Spans) > 0 {
+		encoding.Spans = slices.Delete(encoding.Spans, start, end)
+	}
+	if len(encoding.SpecialTokensMask) > 0 {
+		encoding.SpecialTokensMask = slices.Delete(encoding.SpecialTokensMask, start, end)
+	}
+}
+
+// longestFirst returns how many tokens to keep of each text of a pair so that they fit in limit. It shortens the
+// longer text down to the length of the other one, then both equally, like Hugging Face's "longest_first".
+func longestFirst(first, second, limit int) (keepFirst, keepSecond int) {
+	shorter := min(first, second)
+	longer := max(shorter, limit-shorter)
+	if shorter+longer > limit {
+		shorter = limit / 2
+		longer = limit - shorter
+	}
+	if first <= second {
+		return shorter, longer
+	}
+	return longer, shorter
+}
+
+func newTokenizedInputGo(tk *Tokenizer, raw string, encoding api.AnnotatedEncoding) TokenizedInput {
+	numTokens := len(encoding.IDs)
+	var typeIDs []int
+	if tk.GoTokenizer.TypeIDs {
+		typeIDs = make([]int, numTokens) // defaults to 0
+	}
+	var attentionMask []int
+	maxAttentionIndex := 0
+	if tk.GoTokenizer.AttentionMask {
+		attentionMask = make([]int, numTokens)
+		for j := range numTokens {
+			attentionMask[j] = 1
+		}
+		maxAttentionIndex = numTokens - 1
+	}
+	return TokenizedInput{
+		Raw:               raw,
+		Tokens:            getGoTokens(encoding.IDs, tk),
+		TokenIDs:          safeconv.IntSliceToUint32Slice(encoding.IDs),
+		TypeIDs:           safeconv.IntSliceToUint32Slice(typeIDs),
+		AttentionMask:     safeconv.IntSliceToUint32Slice(attentionMask),
+		MaxAttentionIndex: maxAttentionIndex,
+		SpecialTokensMask: safeconv.IntSliceToUint32Slice(encoding.SpecialTokensMask),
+		Offsets:           convertGoOffsets(encoding.Spans), // we need the offsets here for postprocessing later
+	}
+}
+
+func setTokenizedInputs(batch *PipelineBatch, inputs []TokenizedInput) {
+	maxSequence := 0
+	for _, input := range inputs {
+		maxSequence = max(maxSequence, input.MaxAttentionIndex)
+	}
+	batch.Input = inputs
+	batch.MaxSequenceLength = maxSequence + 1
 }
 
 func decodeGo(tokens []uint32, tokenizer *Tokenizer) string {

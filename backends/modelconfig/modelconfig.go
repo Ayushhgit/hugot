@@ -42,6 +42,8 @@ type SpecialTokensConfig struct {
 type TokenizerConfig struct {
 	SepToken     TokenValue `json:"sep_token"`
 	UnknownToken TokenValue `json:"unk_token"`
+	// ModelMaxLength is a float because transformers writes 1e30 when a tokenizer has no limit.
+	ModelMaxLength float64 `json:"model_max_length"`
 }
 
 type TokenizerJSONConfig struct {

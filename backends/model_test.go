@@ -60,6 +60,39 @@ func TestLoadModelConfigReadsVisionImageSize(t *testing.T) {
 	}
 }
 
+func TestLoadModelConfigReadsMaxInputTokens(t *testing.T) {
+	for _, tt := range []struct {
+		name, config, tkConfig string
+		want                   int
+	}{
+		{"tokenizer limit is lower", `{"max_position_embeddings":514}`, `{"model_max_length":512}`, 512},
+		{"tokenizer has no limit", `{"max_position_embeddings":512}`, `{"model_max_length":1000000000000000019884624838656}`, 512},
+		{"no tokenizer config", `{"max_position_embeddings":512}`, "", 512},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			model := &Model{Path: t.TempDir()}
+			for name, content := range map[string]string{
+				"config.json":             tt.config,
+				"special_tokens_map.json": `{"sep_token":"</s>"}`,
+				"tokenizer_config.json":   tt.tkConfig,
+			} {
+				if content == "" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(model.Path, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := loadModelConfig(fileutil.WithFileSystem(t.Context(), nil), model); err != nil {
+				t.Fatal(err)
+			}
+			if model.MaxInputTokens != tt.want {
+				t.Fatalf("max input tokens = %d, want %d", model.MaxInputTokens, tt.want)
+			}
+		})
+	}
+}
+
 func TestTextTensorBatchCounts(t *testing.T) {
 	tests := []struct {
 		name              string

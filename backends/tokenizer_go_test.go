@@ -44,3 +44,51 @@ func TestEncodeWordUnigram(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenizeInputsTruncatesText(t *testing.T) {
+	model := &Model{MaxInputTokens: 5}
+	if err := loadGoTokenizer([]byte(unigramTokenizerJSON), model); err != nil {
+		t.Fatal(err)
+	}
+	if err := allInputTokensGo(&BasePipeline{Model: model}); err != nil {
+		t.Fatal(err)
+	}
+	batch := NewBatch(1)
+	tokenizeInputsGo(batch, model.Tokenizer, []string{"ab ab ab"})
+	input := batch.Input[0]
+	if want := []string{"[CLS]", "▁", "a", "b", "[SEP]"}; !slices.Equal(input.Tokens, want) {
+		t.Errorf("tokens = %v, want %v", input.Tokens, want)
+	}
+	if want := []uint32{1, 0, 0, 0, 1}; !slices.Equal(input.SpecialTokensMask, want) {
+		t.Errorf("special tokens mask = %v, want %v", input.SpecialTokensMask, want)
+	}
+	if want := [2]uint{1, 2}; input.Offsets[3] != want {
+		t.Errorf("offsets of the last token = %v, want %v", input.Offsets[3], want)
+	}
+}
+
+func TestTokenizeInputPairsTruncatesLongestFirst(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		limit         int
+		first, second string
+		want          []string
+	}{
+		{"fits", 9, "ab", "ba", []string{"[CLS]", "▁", "a", "b", "[SEP]", "▁", "b", "a", "[SEP]"}},
+		{"long first", 9, "ab ab ab", "ba", []string{"[CLS]", "▁", "a", "b", "[SEP]", "▁", "b", "a", "[SEP]"}},
+		{"long second", 9, "ab", "ba ba ba", []string{"[CLS]", "▁", "a", "b", "[SEP]", "▁", "b", "a", "[SEP]"}},
+		{"both long", 8, "ab ab ab", "ba ba", []string{"[CLS]", "▁", "a", "b", "[SEP]", "▁", "b", "[SEP]"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			model := &Model{MaxInputTokens: tt.limit}
+			if err := loadGoTokenizer([]byte(unigramTokenizerJSON), model); err != nil {
+				t.Fatal(err)
+			}
+			batch := NewBatch(1)
+			tokenizeInputPairsGo(batch, model.Tokenizer, [][2]string{{tt.first, tt.second}}, "[SEP]")
+			if got := batch.Input[0].Tokens; !slices.Equal(got, tt.want) {
+				t.Errorf("tokens = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

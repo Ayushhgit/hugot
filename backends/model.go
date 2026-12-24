@@ -38,6 +38,7 @@ type Model struct {
 	InputsMeta            []InputOutputInfo
 	OutputsMeta           []InputOutputInfo
 	MaxPositionEmbeddings int
+	MaxInputTokens        int // longest input the model takes, special tokens included; 0 if unknown
 	ContextLength         int
 	ImageSize             int
 	closeMu               sync.Mutex
@@ -283,28 +284,30 @@ func loadModelConfig(ctx context.Context, model *Model) error {
 			model.SeparatorToken = configMap.SepToken.Content
 		}
 	}
-	// Fallback 1: tokenizer_config.json may contain sep_token (common in HF models).
-	if model.SeparatorToken == "" {
-		tokenizerConfigPath := fileutil.PathJoinSafe(model.Path, "tokenizer_config.json")
-		tcExists, tcErr := fileutil.FileExists(ctx, tokenizerConfigPath)
-		if tcErr != nil {
-			return tcErr
+	model.MaxInputTokens = model.MaxPositionEmbeddings
+	tokenizerConfigPath := fileutil.PathJoinSafe(model.Path, "tokenizer_config.json")
+	exists, err = fileutil.FileExists(ctx, tokenizerConfigPath)
+	if err != nil {
+		return err
+	}
+	if exists {
+		configBytes, readErr := fileutil.ReadFileBytes(ctx, tokenizerConfigPath)
+		if readErr != nil {
+			return readErr
 		}
-		if tcExists {
-			tcBytes, tcReadErr := fileutil.ReadFileBytes(ctx, tokenizerConfigPath)
-			if tcReadErr != nil {
-				return tcReadErr
-			}
-			var tcMap modelconfig.TokenizerConfig
-			if tcReadErr = json.Unmarshal(tcBytes, &tcMap); tcReadErr != nil {
-				return tcReadErr
-			}
-			if tcMap.SepToken.Content != "" {
-				model.SeparatorToken = tcMap.SepToken.Content
-			}
-			if tcMap.UnknownToken.Content != "" {
-				model.UnknownToken = tcMap.UnknownToken.Content
-			}
+		var configMap modelconfig.TokenizerConfig
+		readErr = json.Unmarshal(configBytes, &configMap)
+		if readErr != nil {
+			return readErr
+		}
+		// Fallback 1: tokenizer_config.json may contain sep_token (common in HF models).
+		if model.SeparatorToken == "" {
+			model.SeparatorToken = configMap.SepToken.Content
+		}
+		model.UnknownToken = configMap.UnknownToken.Content
+		// RoBERTa-style models have two more position embeddings than the tokens they can take.
+		if limit := configMap.ModelMaxLength; limit >= 1 && limit < float64(model.MaxPositionEmbeddings) {
+			model.MaxInputTokens = int(limit)
 		}
 	}
 	// Fallback 2: tokenizer.json post_processor.special_tokens may list the separator.
